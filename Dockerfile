@@ -23,6 +23,7 @@ RUN rm /etc/nginx/conf.d/default.conf
 
 # Copy our nginx config
 COPY nginx.conf /etc/nginx/nginx.conf
+COPY nginx-security-headers.conf /etc/nginx/security-headers.conf
 
 # Copy the built SPA from the builder stage
 COPY --from=builder /app/dist /usr/share/nginx/html
