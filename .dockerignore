@@ -4,3 +4,7 @@ dist
 .gitignore
 *.md
 .env*
+backend
+docker-compose*.yml
+Dockerfile
+.dockerignore

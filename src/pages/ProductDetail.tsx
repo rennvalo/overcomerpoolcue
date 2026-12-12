@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { useParams, Link } from 'react-router';
 import { ShoppingCart, ArrowLeft } from 'lucide-react';
 import { getProductById } from '../data/products';
 import Navbar from '../components/Navbar';

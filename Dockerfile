@@ -1,12 +1,13 @@
 # ── Stage 1: Build ──────────────────────────────────────────────────────────
-FROM node:20-alpine AS builder
+FROM node:24.24.0-alpine AS builder
 
 WORKDIR /app
 
 # Copy dependency manifests first for layer caching
 COPY package.json package-lock.json ./
 
-RUN npm install --legacy-peer-deps
+# Reproducible install from the lockfile
+RUN npm ci --no-audit --no-fund
 
 # Copy the rest of the source
 COPY . .
