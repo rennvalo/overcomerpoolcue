@@ -20,11 +20,10 @@ import random
 import re
 import secrets
 import sys
-import time
+import traceback
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
-from urllib.parse import quote_plus
 
 import google.generativeai as genai
 import httpx
@@ -276,13 +275,24 @@ SUCCESS_STORY_TOPICS = [
     "How Pool Became My Favorite Way to Disconnect From Screens",
 ]
 
+TOPICS_BY_CATEGORY = {
+    "pool_tips": POOL_TIPS_TOPICS,
+    "cue_technique": CUE_TECHNIQUE_TOPICS,
+    "success_story": SUCCESS_STORY_TOPICS,
+}
+
+# Prompt context per category (keys are the valid category names)
+CATEGORY_CONTEXT = {
+    "pool_tips": "This is a pool tips and strategy article for players looking to improve their game.",
+    "cue_technique": "This is a cue holding and stroke technique article focused on physical mechanics.",
+    "success_story": "This is a first-person style success story or motivational article about pool.",
+}
+
 # Merge for selection
 ALL_TOPICS = [
-    ("pool_tips", t) for t in POOL_TIPS_TOPICS
-] + [
-    ("cue_technique", t) for t in CUE_TECHNIQUE_TOPICS
-] + [
-    ("success_story", t) for t in SUCCESS_STORY_TOPICS
+    (category, topic)
+    for category, topics in TOPICS_BY_CATEGORY.items()
+    for topic in topics
 ]
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -304,7 +314,7 @@ MALE_FIRST_NAMES = [
     "Liam", "Noah", "Oliver", "Elijah", "James", "William", "Benjamin", "Lucas",
     "Henry", "Alexander", "Mason", "Michael", "Ethan", "Daniel", "Jacob", "Logan",
     "Jackson", "Sebastian", "Jack", "Aiden", "Owen", "Samuel", "Matthew", "Joseph",
-    "Carter", "Wyatt", "John", "Owen", "Dylan", "Luke", "Gabriel", "Anthony",
+    "Carter", "Wyatt", "John", "Dylan", "Luke", "Gabriel", "Anthony",
     "Isaac", "Grayson", "Julian", "Levi", "Christopher", "Joshua", "Andrew", "Lincoln",
     "Ryan", "Nathan", "Aaron", "Adrian", "Christian", "Cameron", "Eli", "Ian",
     "Landon", "Connor", "Thomas", "Hunter", "Charles", "Austin", "Jordan", "Jason",
@@ -338,18 +348,31 @@ POOL_OCCUPATIONS = [
     "Cue Sports Analyst",
 ]
 
+AUTHOR_LOCATIONS = [
+    "New York, NY", "Los Angeles, CA", "Houston, TX",
+    "Chicago, IL", "Phoenix, AZ", "Dallas, TX",
+    "San Antonio, TX", "San Diego, CA", "Austin, TX",
+    "Las Vegas, NV",
+]
+
+AUTHOR_EDUCATION = [
+    "Bachelor's in Physical Education",
+    "Certified Billiards Instructor",
+    "Self-Taught — 15+ Years Competition",
+    "APA Master Certified Coach",
+    "BCA Certified Instructor",
+]
+
+
+def log_exception(message: str, exc: Exception) -> None:
+    """Print an error line followed by the traceback."""
+    print(f"   ❌ {message}: {exc}")
+    traceback.print_exc()
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # LLM INTERFACE
 # ─────────────────────────────────────────────────────────────────────────────
-
-PROMO_PRODUCT_SNIPPET = (
-    "If you're serious about improving your pool game, equipment matters. "
-    "The [Overcomer Pool Cue]({site_url}) is precision-crafted with a carbon fiber shaft "
-    "and stainless steel joint, delivering consistent low-deflection performance for players "
-    "who demand accuracy. Thousands of players have upgraded their game with Overcomer cues — "
-    "check them out at {site_url}."
-)
-
 
 def build_article_prompt(category: str, topic: str, include_promo: bool) -> str:
     promo_instruction = ""
@@ -362,11 +385,7 @@ def build_article_prompt(category: str, topic: str, include_promo: bool) -> str:
             f"'Overcomer Pool Cue' with the URL {SITE_URL}. Keep it helpful, not pushy."
         )
 
-    category_context = {
-        "pool_tips": "This is a pool tips and strategy article for players looking to improve their game.",
-        "cue_technique": "This is a cue holding and stroke technique article focused on physical mechanics.",
-        "success_story": "This is a first-person style success story or motivational article about pool.",
-    }.get(category, "This is a pool and billiards article.")
+    category_context = CATEGORY_CONTEXT.get(category, "This is a pool and billiards article.")
 
     return f"""You are an expert pool and billiards writer creating SEO-optimized blog content for overcomerpoolcue.com.
 
@@ -402,7 +421,7 @@ async def call_gemini(api_key: str, model_name: str, prompt: str) -> Optional[st
             model_name,
             generation_config={"temperature": 0.7, "max_output_tokens": 4096},
         )
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         response = await loop.run_in_executor(None, lambda: model.generate_content(prompt))
         return response.text.strip()
     except Exception as e:
@@ -425,13 +444,14 @@ async def call_local_endpoint(prompt: str) -> Optional[str]:
             if resp.status_code == 200:
                 data = resp.json()
                 # Try common response shapes
+                first_choice = (data.get("choices") or [{}])[0]
                 result = (
                     data.get("text")
                     or data.get("response")
                     or data.get("content")
                     or data.get("output")
-                    or (data.get("choices") or [{}])[0].get("text")
-                    or (data.get("choices") or [{}])[0].get("message", {}).get("content")
+                    or first_choice.get("text")
+                    or first_choice.get("message", {}).get("content")
                 )
                 if not result:
                     print(f"   ⚠️  Local endpoint 200 but no recognized key. Response keys: {list(data.keys())}")
@@ -446,7 +466,6 @@ async def call_local_endpoint(prompt: str) -> Optional[str]:
             return None
     except Exception as e:
         print(f"   ⚠️  Local endpoint exception: {type(e).__name__}: {e}")
-        import traceback
         traceback.print_exc()
         return None
 
@@ -467,7 +486,7 @@ async def generate_text(prompt: str) -> Optional[str]:
     print(f"   🔄 All Gemini combinations failed, trying local endpoint: {LLM_ENDPOINT}")
     result = await call_local_endpoint(prompt)
     if result:
-        print(f"   ✅ Local endpoint responded successfully")
+        print("   ✅ Local endpoint responded successfully")
         return result
 
     return None
@@ -490,7 +509,7 @@ async def generate_topic_from_llm() -> Optional[tuple[str, str]]:
         if match:
             data = json.loads(match.group())
             cat = data.get("category", "pool_tips")
-            if cat not in ("pool_tips", "cue_technique", "success_story"):
+            if cat not in CATEGORY_CONTEXT:
                 cat = "pool_tips"
             return cat, data["topic"]
     except Exception:
@@ -501,6 +520,11 @@ async def generate_topic_from_llm() -> Optional[tuple[str, str]]:
 # ─────────────────────────────────────────────────────────────────────────────
 # ARTICLE PARSING
 # ─────────────────────────────────────────────────────────────────────────────
+
+def _slug_chars(text: str) -> str:
+    """Lowercase, spaces to hyphens, drop anything not [a-z0-9-]."""
+    return re.sub(r"[^a-z0-9-]", "", text.lower().replace(" ", "-"))
+
 
 def parse_article_output(raw: str, fallback_title: str) -> dict:
     """
@@ -521,8 +545,7 @@ def parse_article_output(raw: str, fallback_title: str) -> dict:
             found_meta = True
             continue
         if not found_slug and stripped.upper().startswith("SLUG:"):
-            slug = stripped[5:].strip()
-            slug = re.sub(r"[^a-z0-9-]", "", slug.lower().replace(" ", "-"))
+            slug = _slug_chars(stripped[5:].strip())
             found_slug = True
             continue
         body_lines.append(line)
@@ -537,8 +560,7 @@ def parse_article_output(raw: str, fallback_title: str) -> dict:
 
     # Ensure slug
     if not slug:
-        slug = re.sub(r"[^a-z0-9-]", "", title.lower().replace(" ", "-"))
-        slug = re.sub(r"-+", "-", slug).strip("-")
+        slug = re.sub(r"-+", "-", _slug_chars(title)).strip("-")
 
     # Word count check
     word_count = len(body.split())
@@ -638,6 +660,11 @@ async def fetch_unsplash_image(title: str) -> Optional[str]:
 # DATABASE OPERATIONS
 # ─────────────────────────────────────────────────────────────────────────────
 
+async def _get_post(db, post_id: int) -> Optional[BlogPost]:
+    result = await db.execute(select(BlogPost).where(BlogPost.id == post_id))
+    return result.scalar_one_or_none()
+
+
 async def get_or_create_article_bot() -> int:
     """Get or create the article_bot user. Returns user ID."""
     async with async_session_maker() as db:
@@ -648,7 +675,7 @@ async def get_or_create_article_bot() -> int:
         if bot:
             return bot.id
 
-        print(f"   🤖 Creating article_bot user...")
+        print("   🤖 Creating article_bot user...")
         bot = User(
             username=ARTICLE_BOT_USERNAME,
             email=f"{ARTICLE_BOT_USERNAME}@overcomerpoolcue.internal",
@@ -694,9 +721,7 @@ async def publish_article(
             return post.id
 
     except Exception as e:
-        print(f"   ❌ Error publishing post: {e}")
-        import traceback
-        traceback.print_exc()
+        log_exception("Error publishing post", e)
         return None
 
 
@@ -708,14 +733,13 @@ async def inject_featured_image(post_id: int, title: str) -> bool:
 
     try:
         async with async_session_maker() as db:
-            result = await db.execute(select(BlogPost).where(BlogPost.id == post_id))
-            post = result.scalar_one_or_none()
+            post = await _get_post(db, post_id)
             if not post:
                 print(f"   ⚠️  Post ID {post_id} not found for image injection")
                 return False
             post.featured_image = image_url
             await db.commit()
-            print(f"   ✅ Featured image injected")
+            print("   ✅ Featured image injected")
             return True
     except Exception as e:
         print(f"   ❌ Error injecting image: {e}")
@@ -751,25 +775,14 @@ async def create_fake_author(db) -> Optional[int]:
             last_name=last_name,
             age=random.randint(28, 45),
             gender=gender,
-            location=random.choice([
-                "New York, NY", "Los Angeles, CA", "Houston, TX",
-                "Chicago, IL", "Phoenix, AZ", "Dallas, TX",
-                "San Antonio, TX", "San Diego, CA", "Austin, TX",
-                "Las Vegas, NV",
-            ]),
+            location=random.choice(AUTHOR_LOCATIONS),
             bio=(
                 f"{first_name} {last_name} is a {occupation.lower()} with over "
                 f"{random.randint(8, 20)} years of experience in competitive pool and billiards. "
                 f"Passionate about helping players at all levels improve their game."
             ),
             occupation=occupation,
-            education=random.choice([
-                "Bachelor's in Physical Education",
-                "Certified Billiards Instructor",
-                "Self-Taught — 15+ Years Competition",
-                "APA Master Certified Coach",
-                "BCA Certified Instructor",
-            ]),
+            education=random.choice(AUTHOR_EDUCATION),
         )
         db.add(profile)
         await db.flush()
@@ -777,9 +790,7 @@ async def create_fake_author(db) -> Optional[int]:
         return user.id
 
     except Exception as e:
-        print(f"   ❌ Error creating author: {e}")
-        import traceback
-        traceback.print_exc()
+        log_exception("Error creating author", e)
         return None
 
 
@@ -787,8 +798,7 @@ async def reassign_author(post_id: int) -> bool:
     """Replace article_bot with a new fake human author on the given post."""
     try:
         async with async_session_maker() as db:
-            result = await db.execute(select(BlogPost).where(BlogPost.id == post_id))
-            post = result.scalar_one_or_none()
+            post = await _get_post(db, post_id)
             if not post:
                 print(f"   ⚠️  Post ID {post_id} not found for author reassignment")
                 return False
@@ -797,19 +807,16 @@ async def reassign_author(post_id: int) -> bool:
             if not new_author_id:
                 return False
 
+            # created_at has no onupdate, so the publication timestamp is kept
             original_created_at = post.created_at
             post.author_id = new_author_id
-            # Preserve original publication timestamp
-            post.created_at = original_created_at
 
             await db.commit()
             print(f"   ✅ Author reassigned (created_at preserved: {original_created_at})")
             return True
 
     except Exception as e:
-        print(f"   ❌ Error reassigning author: {e}")
-        import traceback
-        traceback.print_exc()
+        log_exception("Error reassigning author", e)
         return False
 
 
@@ -821,7 +828,7 @@ async def run_pipeline():
     """Execute one full article generation cycle."""
     print()
     print("=" * 65)
-    print(f"  🎱 OVERCOMER POOL CUE — ARTICLE GENERATOR")
+    print("  🎱 OVERCOMER POOL CUE — ARTICLE GENERATOR")
     print(f"  {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     print("=" * 65)
 
@@ -832,23 +839,21 @@ async def run_pipeline():
     # ── Step 1: Select topic ───────────────────────────────────────────────
     print("\n[1/5] Selecting topic...")
     # 10% chance: ask LLM for a fresh topic idea
+    llm_topic = None
     if random.random() < 0.10:
         print("   💡 Asking LLM to suggest a topic...")
         llm_topic = await generate_topic_from_llm()
         if llm_topic:
             category, topic = llm_topic
             print(f"   🎯 LLM suggested: [{category}] {topic}")
-        else:
-            category, topic = random.choice(ALL_TOPICS)
-            print(f"   🎯 LLM failed, using preset: [{category}] {topic}")
-    else:
+    if not llm_topic:
         category, topic = random.choice(ALL_TOPICS)
         print(f"   🎯 Selected: [{category}] {topic}")
 
     # 20% chance: include product promotion
     include_promo = random.random() < 0.20
     if include_promo:
-        print(f"   💰 This article will include a product promotion")
+        print("   💰 This article will include a product promotion")
 
     # ── Step 2: Generate article ───────────────────────────────────────────
     print("\n[2/5] Generating article content via LLM...")
