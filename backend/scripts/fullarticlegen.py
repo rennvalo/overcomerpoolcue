@@ -53,7 +53,8 @@ GEMINI_API_KEYS  = [
 LLM_ENDPOINT         = os.getenv("LLM_ENDPOINT", "")
 UNSPLASH_ACCESS_KEY  = os.getenv("UNSPLASH_ACCESS_KEY", "")
 ARTICLE_BOT_USERNAME = os.getenv("ARTICLE_BOT_USERNAME", "article_bot")
-ARTICLE_BOT_PASSWORD = os.getenv("ARTICLE_BOT_PASSWORD", "article_bot_2025")
+# The bot account is inactive and never logs in; avoid a hard-coded default password.
+ARTICLE_BOT_PASSWORD = os.getenv("ARTICLE_BOT_PASSWORD") or secrets.token_urlsafe(24)
 SITE_URL             = os.getenv("SITE_DOMAIN", "https://overcomerpoolcue.com")
 
 # ─────────────────────────────────────────────────────────────────────────────
