@@ -3,7 +3,6 @@ from contextlib import asynccontextmanager
 from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Query, Depends
-from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select, func
 from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,14 +18,8 @@ async def lifespan(app: FastAPI):
     yield
 
 
+# The SPA calls /api/* same-origin through nginx, so no CORS middleware is needed.
 app = FastAPI(title="OvercomerPoolCue Blog API", lifespan=lifespan)
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["GET"],
-    allow_headers=["*"],
-)
 
 
 def _build_author(user: Optional[User]) -> Optional[AuthorSchema]:
