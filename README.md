@@ -8,10 +8,10 @@ A React + TypeScript SPA for [overcomerpoolcue.com](https://overcomerpoolcue.com
 
 | Layer | Technology |
 |---|---|
-| Frontend | React 18 + TypeScript + Vite 5 + Tailwind CSS |
-| Backend API | FastAPI + SQLAlchemy async + PostgreSQL 15 |
-| Article Generator | Python 3.11 + Gemini LLM + Unsplash |
-| Serving | nginx (port 8432) + Cloudflare Tunnel |
+| Frontend | React 18 + TypeScript + Vite 8 + React Router 7 + Tailwind CSS 3 |
+| Backend API | FastAPI + SQLAlchemy async + PostgreSQL 15 (Python 3.13, non-root) |
+| Article Generator | Python 3.13 + Gemini LLM + Unsplash |
+| Serving | nginx (port 8432, security headers/CSP in `nginx-security-headers.conf`) + Cloudflare Tunnel |
 | Orchestration | Docker Compose |
 
 ---
@@ -76,11 +76,12 @@ docker compose exec article_generator python -u scripts/fullarticlegen.py --test
 ### Verify Articles via API
 
 ```bash
+# The backend is internal-only; reach it through nginx
 # List all published posts
-curl http://localhost:8000/api/blog
+curl http://localhost:8432/api/blog
 
 # Get a specific post by slug
-curl http://localhost:8000/api/blog/<slug>
+curl http://localhost:8432/api/blog/<slug>
 ```
 
 ### Key Environment Variables (`.env`)
@@ -90,9 +91,11 @@ curl http://localhost:8000/api/blog/<slug>
 | `GEMINI_API_KEY` / `GEMINI_API_KEY2` / `GEMINI_API_KEY3` | Gemini LLM keys (tried in order) |
 | `LLM_ENDPOINT` | Fallback HTTP LLM endpoint if all Gemini keys fail |
 | `UNSPLASH_ACCESS_KEY` | Unsplash API key for article cover photos |
-| `ARTICLE_INTERVAL_HOURS` | How often to generate a new article (default: 24) |
+| `ARTICLE_INTERVAL_HOURS` | Default interval in hours (note: `docker-compose.yml` currently passes `--interval 24`, which takes precedence) |
 | `ARTICLE_BOT_USERNAME` / `ARTICLE_BOT_PASSWORD` | Internal account used to publish articles |
 | `DATABASE_URL` | Async PostgreSQL connection string |
+
+See `.env.example` for the full list. Each Compose service receives only the variables it needs.
 
 ---
 
