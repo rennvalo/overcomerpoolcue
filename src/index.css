@@ -6,24 +6,9 @@
   :root {
     --background: 0 0% 5%;
     --foreground: 40 20% 90%;
-    --card: 0 0% 8%;
-    --card-foreground: 40 20% 90%;
-    --popover: 0 0% 8%;
-    --popover-foreground: 40 20% 90%;
-    --primary: 38 42% 39%;
-    --primary-foreground: 40 20% 95%;
-    --secondary: 0 0% 12%;
-    --secondary-foreground: 40 20% 90%;
     --muted: 0 0% 12%;
     --muted-foreground: 40 10% 55%;
-    --accent: 38 42% 39%;
-    --accent-foreground: 40 20% 95%;
-    --destructive: 0 62.8% 30.6%;
-    --destructive-foreground: 0 0% 98%;
     --border: 0 0% 15%;
-    --input: 0 0% 15%;
-    --ring: 38 42% 39%;
-    --radius: 0.5rem;
   }
 
   * {
