@@ -3,6 +3,7 @@ import { Link } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
+import { CATEGORY_KEYS, CATEGORY_LABELS } from '../data/blogCategories';
 
 interface Author {
   first_name: string;
@@ -28,12 +29,6 @@ interface PaginatedResponse {
   per_page: number;
   total_pages: number;
 }
-
-const CATEGORY_LABELS: Record<string, string> = {
-  pool_tips: 'Pool Tips',
-  cue_technique: 'Cue Technique',
-  success_story: 'Success Story',
-};
 
 function formatDate(iso: string) {
   return new Date(iso).toLocaleDateString('en-US', {
@@ -79,13 +74,13 @@ export default function Blog() {
             Pool &amp; Billiards Blog
           </h1>
           <p className="font-montserrat text-foreground/60 max-w-xl mx-auto text-sm leading-relaxed">
-            Expert tips, cue techniques, and success stories to elevate your game.
+            Tips, techniques, drills, rules, and stories to elevate your game.
           </p>
         </section>
 
         {/* Category filter */}
         <section className="max-w-7xl mx-auto px-6 mb-10 flex flex-wrap gap-3 justify-center">
-          {[undefined, 'pool_tips', 'cue_technique', 'success_story'].map((cat) => (
+          {[undefined, ...CATEGORY_KEYS].map((cat) => (
             <button
               key={cat ?? 'all'}
               onClick={() => handleCategory(cat)}

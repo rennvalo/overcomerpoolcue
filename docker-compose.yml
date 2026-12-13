@@ -45,10 +45,11 @@ services:
     environment:
       PYTHONUNBUFFERED: "1"
       DATABASE_URL: ${DATABASE_URL}
-      LLM_PROVIDER: ${LLM_PROVIDER:-Gemini}
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      GEMINI_API_KEY2: ${GEMINI_API_KEY2:-}
-      GEMINI_API_KEY3: ${GEMINI_API_KEY3:-}
+      LLM_PROVIDER: ${LLM_PROVIDER:-ollama}
+      OLLAMA_API_KEY: ${OLLAMA_API_KEY:-}
+      OLLAMA_API_KEY2: ${OLLAMA_API_KEY2:-}
+      OLLAMA_API_KEY3: ${OLLAMA_API_KEY3:-}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-gemma4:31b}
       LLM_ENDPOINT: ${LLM_ENDPOINT:-}
       UNSPLASH_ACCESS_KEY: ${UNSPLASH_ACCESS_KEY:-}
       ARTICLE_BOT_USERNAME: ${ARTICLE_BOT_USERNAME:-article_bot}
@@ -57,7 +58,8 @@ services:
       SITE_DOMAIN: ${SITE_DOMAIN:-https://overcomerpoolcue.com}
     security_opt:
       - no-new-privileges:true
-    command: ["python", "-u", "scripts/fullarticlegen.py", "--interval", "24"]
+    # Publishes whenever the newest article is older than ARTICLE_INTERVAL_HOURS
+    command: ["python", "-u", "scripts/fullarticlegen.py"]
     depends_on:
       db:
         condition: service_healthy

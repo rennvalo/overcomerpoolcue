@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import ReactMarkdown from 'react-markdown';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
+import { CATEGORY_LABELS } from '../data/blogCategories';
 
 interface Author {
   first_name: string;
@@ -24,12 +25,6 @@ interface BlogPostDetail {
   created_at: string;
   updated_at: string;
 }
-
-const CATEGORY_LABELS: Record<string, string> = {
-  pool_tips: 'Pool Tips',
-  cue_technique: 'Cue Technique',
-  success_story: 'Success Story',
-};
 
 function formatDate(iso: string) {
   return new Date(iso).toLocaleDateString('en-US', {

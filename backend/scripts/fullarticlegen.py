@@ -2,54 +2,51 @@
 """
 Automated SEO Blog Article Generator for overcomerpoolcue.com
 
-Generates 1500+ word SEO-optimized pool cue articles using a Gemini LLM
-(with multi-key fallback and local endpoint fallback), publishes them to
-the database, fetches a matching Unsplash image, and assigns a realistic
-fake human author.
+Generates 1500+ word SEO-optimized pool articles with Ollama Cloud (see
+llm.py), runs each one through the auto-moderator (see moderator.py), and
+publishes only approved articles. It then fetches a matching Unsplash image
+and assigns a realistic fake human author.
+
+Topics rotate across categories: each run picks the category that has gone
+longest without an article, then a topic in it that has not been written yet.
+When a category's list is used up, the LLM suggests a fresh topic that does
+not repeat any existing title.
 
 Usage:
-    python scripts/fullarticlegen.py --test           # Run once and exit
-    python scripts/fullarticlegen.py --interval 24    # Run every 24 hours
+    python scripts/fullarticlegen.py --dry-run   # Generate + moderate, print, write nothing
+    python scripts/fullarticlegen.py --test      # Publish one article and exit
+    python scripts/fullarticlegen.py             # Keep at least one article per ARTICLE_INTERVAL_HOURS
 """
 
 import asyncio
 import argparse
-import json
+import difflib
 import os
 import random
 import re
 import secrets
 import sys
 import traceback
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
-import google.generativeai as genai
 import httpx
 from dotenv import load_dotenv
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 # ── load .env ────────────────────────────────────────────────────────────────
 load_dotenv(Path(__file__).parent.parent.parent / ".env")
 
 # ── path so we can import backend modules ────────────────────────────────────
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from db import async_session_maker, init_db
-from models import BlogPost, User, Profile
-from auth import get_password_hash
+import llm  # noqa: E402
+import moderator  # noqa: E402
+from db import async_session_maker, init_db  # noqa: E402
+from models import BlogPost, User, Profile  # noqa: E402
+from auth import get_password_hash  # noqa: E402
 
 # ── env vars ─────────────────────────────────────────────────────────────────
-LLM_PROVIDER     = os.getenv("LLM_PROVIDER", "Gemini")
-GEMINI_MODELS    = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
-GEMINI_API_KEYS  = [
-    k for k in [
-        os.getenv("GEMINI_API_KEY"),
-        os.getenv("GEMINI_API_KEY2"),
-        os.getenv("GEMINI_API_KEY3"),
-    ] if k
-]
-LLM_ENDPOINT         = os.getenv("LLM_ENDPOINT", "")
 UNSPLASH_ACCESS_KEY  = os.getenv("UNSPLASH_ACCESS_KEY", "")
 ARTICLE_BOT_USERNAME = os.getenv("ARTICLE_BOT_USERNAME", "article_bot")
 # The bot account is inactive and never logs in; avoid a hard-coded default password.
@@ -275,10 +272,145 @@ SUCCESS_STORY_TOPICS = [
     "How Pool Became My Favorite Way to Disconnect From Screens",
 ]
 
+GAME_RULES_TOPICS = [
+    "8-Ball Fouls Explained: Ball in Hand, Scratches, and Wrong Ball First",
+    "9-Ball Push Out Rule: When and How to Use It",
+    "10-Ball Call Shot Rules and Why They Change Strategy",
+    "The Three-Foul Rule in 9-Ball and 10-Ball",
+    "Cowboy Pool: Rules and Strategy for a Forgotten Classic",
+    "Bank Pool Rules: Calling Every Shot Off the Rail",
+    "Rotation Pool: How to Play and Score",
+    "Cutthroat Pool: Rules for Three or Five Players",
+    "Golf on a Pool Table: How to Play Billiards Golf",
+    "Seven-Ball Pool: Rules and Smart Openings",
+    "Straight Pool Scoring and the Re-Rack Explained",
+    "Snooker Rules for Pool Players: Reds, Colors, and Points",
+    "English Blackball vs American 8-Ball: Rule Differences",
+    "Russian Pyramid Billiards: The Big-Ball Game Explained",
+    "Carom Billiards Basics: Straight Rail and Balkline",
+    "Racking Rules: Who Racks, How Tight, and Rack Your Own",
+    "What Counts as a Legal Break in 8-Ball",
+    "Jump Shot Legality: Scooping vs Legal Jumps",
+    "Double Hits and Push Shots: How Referees Decide",
+    "Calling Your Pocket: Bar Rules vs League Rules",
+    "Ball in Hand Behind the Head String vs Anywhere",
+    "Frozen Ball Rules on the Rail in 8-Ball and 9-Ball",
+    "Slow Play, Shot Clocks, and Extensions in Pro Pool",
+    "How Lagging, Coin Tosses, and Alternate Breaks Work",
+    "Pool Handicaps for Mixed-Skill Matches at Home",
+]
+
+EQUIPMENT_TOPICS = [
+    "How to Pick the Right Cue Case for Travel and Protection",
+    "Break Cues vs Playing Cues: Do You Really Need Both?",
+    "Jump Cues Explained: Length, Tips, and Technique",
+    "Choosing Pool Chalk: Brands, Texture, and Cling",
+    "Pool Table Cloth Types: Worsted vs Woolen",
+    "Pool Table Slate: One-Piece vs Three-Piece",
+    "How to Level a Pool Table at Home",
+    "Pool Table Cushion Rubber: When It Goes Dead",
+    "Pool Balls Explained: Phenolic vs Polyester vs Polyester-Blend",
+    "Measles Cue Ball vs Red Circle: Practice Ball Benefits",
+    "Cue Gloves: Do They Help Your Stroke?",
+    "Cue Extensions: When You Need One",
+    "Choosing the Right Cue Length for Your Height",
+    "Cue Shaft Diameter: 11.75mm vs 12.5mm vs 13mm",
+    "Cue Joint Types: Radial, Uni-Loc, and 3/8-10 Compared",
+    "How to Remove Dents and Dings From a Wood Shaft",
+    "Cue Tip Tools: Scuffers, Shapers, and Picks",
+    "Lighting Your Home Pool Room for Better Play",
+    "How Much Space Do You Need for a Pool Table?",
+    "Buying a Used Pool Table: What to Inspect",
+    "Pool Table Brushes and Cloth Care Routines",
+    "Humidity and Your Pool Cue: Preventing Warp",
+    "Ball Cleaners and Polishers: Keeping Balls Rolling True",
+    "Carbon Fiber vs Maple Shafts: Feel, Deflection, and Durability",
+    "What Makes a Pool Cue Worth the Price",
+]
+
+PRACTICE_DRILL_TOPICS = [
+    "The Line-Up Drill: Straight Pool Practice for Any Player",
+    "L Drill for Pool: Building Position Play",
+    "Progressive Stop Shot Drill: Distance and Accuracy",
+    "The Circle Drill: Running Balls Around the Spot",
+    "Ghost 9-Ball Practice: Playing Against a Perfect Opponent",
+    "Speed Control Ladder Drill for Pool",
+    "Rail Lag Drill: Mastering Pace Off the Cushion",
+    "Bank Shot Practice Drills That Build Feel",
+    "Kick Shot Drills Using the Diamond System",
+    "Draw Shot Drill: From One Diamond to Six",
+    "Cue Ball Control Drill: Hitting Targets on the Table",
+    "Break Practice Routine for 9-Ball",
+    "The Mighty X Drill for Cut Shot Accuracy",
+    "Safety Practice Drills for League Players",
+    "Three-Ball Runout Drill for Pattern Play",
+    "Cluster Break-Out Drill for Straight Pool",
+    "Thin Cut Practice: The Rail Cut Drill",
+    "Stroke Straightness Drill With a Bottle",
+    "Pressure Practice: Adding Stakes to Your Drills",
+    "Weekly Pool Practice Plan for Busy Players",
+    "Warm-Up Drills to Do in Ten Minutes Before a Match",
+    "Position Zones Drill: Thinking in Areas, Not Spots",
+    "Combination Shot Drills That Build Confidence",
+    "Practice Games You Can Play Alone",
+    "How to Track Your Pool Practice and Measure Progress",
+]
+
+MENTAL_GAME_TOPICS = [
+    "Visualization for Pool: Seeing the Shot Before You Shoot",
+    "How to Bounce Back After a Missed Easy Shot",
+    "Playing Against Someone Better Than You",
+    "Managing Tournament Day Nerves",
+    "Focus Between Innings: What to Do in the Chair",
+    "Breathing Techniques for Pool Under Pressure",
+    "Avoiding Overthinking on the Pool Table",
+    "Building Confidence Through Routine",
+    "How to Handle Sharking and Gamesmanship",
+    "Staying Patient in Long Safety Battles",
+    "Goal Setting for Pool Players",
+    "Learning From Losses: A Post-Match Review Method",
+    "The Flow State in Pool: How to Find It",
+    "Dealing With Slumps in Your Pool Game",
+    "Playing to Win vs Playing Not to Lose",
+    "Self-Talk That Helps (and Hurts) Your Pool Game",
+    "How to Stay Calm on the Hill",
+    "Shot Commitment: Ending Second Guessing",
+    "Pool Etiquette and Sportsmanship That Wins Respect",
+    "Physical Fitness for Pool Players",
+]
+
+HISTORY_CULTURE_TOPICS = [
+    "The History of Billiards: From Lawn Game to Pool Hall",
+    "How 8-Ball Became the World's Most Popular Pool Game",
+    "The Rise of 9-Ball as a Professional Game",
+    "Why Pool Tables Have Diamonds",
+    "The Story Behind the Cue Ball's Design",
+    "How Pool Cues Evolved From Maces to Carbon Fiber",
+    "Pool Halls in American Culture",
+    "Pool in the Movies: What Films Get Right and Wrong",
+    "The Origins of Snooker",
+    "How Pool Became a Bar Staple",
+    "Women in Pool: A Look at the Game's Growth",
+    "The History of Pool Table Cloth Colors",
+    "Famous Pool Shots That Changed How People Play",
+    "How Pool Leagues Started and Grew",
+    "Pool Around the World: How Cue Sports Differ by Country",
+    "The Evolution of the Pool Rack",
+    "Cue Making as a Craft: Traditions and Techniques",
+    "How Television Changed Professional Pool",
+    "The Language of Pool: Slang Every Player Should Know",
+    "The Future of Pool: Technology, Training Apps, and Streaming",
+]
+
 TOPICS_BY_CATEGORY = {
     "pool_tips": POOL_TIPS_TOPICS,
     "cue_technique": CUE_TECHNIQUE_TOPICS,
     "success_story": SUCCESS_STORY_TOPICS,
+    "game_rules": GAME_RULES_TOPICS,
+    "equipment": EQUIPMENT_TOPICS,
+    "practice_drills": PRACTICE_DRILL_TOPICS,
+    "mental_game": MENTAL_GAME_TOPICS,
+    "history_culture": HISTORY_CULTURE_TOPICS,
 }
 
 # Prompt context per category (keys are the valid category names)
@@ -286,14 +418,19 @@ CATEGORY_CONTEXT = {
     "pool_tips": "This is a pool tips and strategy article for players looking to improve their game.",
     "cue_technique": "This is a cue holding and stroke technique article focused on physical mechanics.",
     "success_story": "This is a first-person style success story or motivational article about pool.",
+    "game_rules": "This is a rules and game-variants article that explains how a pool game is played and scored.",
+    "equipment": "This is an equipment and care article about cues, tables, balls, and accessories.",
+    "practice_drills": "This is a practice drill article with step-by-step setups players can run on their own.",
+    "mental_game": "This is a mental game article about focus, pressure, and mindset in pool.",
+    "history_culture": "This is a pool history and culture article. Keep dates and facts general unless you are certain.",
 }
 
-# Merge for selection
-ALL_TOPICS = [
-    (category, topic)
-    for category, topics in TOPICS_BY_CATEGORY.items()
-    for topic in topics
-]
+# Share of runs that ask the LLM for a brand-new topic instead of using the lists
+LLM_TOPIC_CHANCE = 0.15
+# Titles this similar to an existing one count as a repeat
+SIMILARITY_LIMIT = 0.75
+# Generate → moderate attempts before giving up on this run
+MAX_ATTEMPTS = 3
 
 # ─────────────────────────────────────────────────────────────────────────────
 # AUTHOR NAME POOLS
@@ -374,7 +511,8 @@ def log_exception(message: str, exc: Exception) -> None:
 # LLM INTERFACE
 # ─────────────────────────────────────────────────────────────────────────────
 
-def build_article_prompt(category: str, topic: str, include_promo: bool) -> str:
+def build_article_prompt(category: str, topic: str, include_promo: bool,
+                         feedback: Optional[list[str]] = None) -> str:
     promo_instruction = ""
     if include_promo:
         promo_instruction = (
@@ -383,6 +521,13 @@ def build_article_prompt(category: str, topic: str, include_promo: bool) -> str:
             f"the Overcomer Pool Cue from {SITE_URL}. Mention the carbon fiber shaft, "
             "stainless steel joint, and precision craftsmanship. Link text should read "
             f"'Overcomer Pool Cue' with the URL {SITE_URL}. Keep it helpful, not pushy."
+        )
+
+    feedback_instruction = ""
+    if feedback:
+        feedback_instruction = (
+            "\n\n**A previous draft was rejected by the editor for these reasons. "
+            "Fix them in this version:**\n" + "\n".join(f"- {f}" for f in feedback)
         )
 
     category_context = CATEGORY_CONTEXT.get(category, "This is a pool and billiards article.")
@@ -399,9 +544,13 @@ def build_article_prompt(category: str, topic: str, include_promo: bool) -> str:
 - Write in clear, engaging, informative prose — not bullet-point-heavy
 - Include actionable tips, real examples, and expert insights
 - Naturally incorporate relevant keywords (pool cue, billiards, cue ball control, etc.)
-- Write a compelling meta description (150-160 characters) at the very top labeled "META:" 
+- Never repeat a sentence or restate the same point in different sections
+- Do not invent statistics, studies, or quotes from real people
+- Do not include links to any website other than the one named below (if any)
+- Keep it family-friendly
+- Write a compelling meta description (150-160 characters) at the very top labeled "META:"
 - Generate a clean URL slug labeled "SLUG:" (lowercase, hyphens, no special chars)
-- Format the body in Markdown{promo_instruction}
+- Format the body in Markdown{promo_instruction}{feedback_instruction}
 
 **Output format (EXACTLY):**
 META: <your 150-160 char meta description here>
@@ -413,108 +562,22 @@ SLUG: <url-slug-here>
 """
 
 
-async def call_gemini(api_key: str, model_name: str, prompt: str) -> Optional[str]:
-    """Call Gemini via SDK for a single key+model combination. Returns text or None."""
-    try:
-        genai.configure(api_key=api_key)
-        model = genai.GenerativeModel(
-            model_name,
-            generation_config={"temperature": 0.7, "max_output_tokens": 4096},
-        )
-        loop = asyncio.get_running_loop()
-        response = await loop.run_in_executor(None, lambda: model.generate_content(prompt))
-        return response.text.strip()
-    except Exception as e:
-        err = str(e)
-        print(f"   ⚠️  Gemini key ...{api_key[-6:]} + {model_name}: {type(e).__name__}: {err[:300]}")
-        return None
-
-
-async def call_local_endpoint(prompt: str) -> Optional[str]:
-    """Call the local/custom LLM endpoint fallback."""
-    if not LLM_ENDPOINT:
-        return None
-    try:
-        async with httpx.AsyncClient(timeout=660) as client:
-            resp = await client.post(
-                LLM_ENDPOINT,
-                json={"prompt": prompt, "max_tokens": 4096},
-                headers={"Content-Type": "application/json"},
-            )
-            if resp.status_code == 200:
-                data = resp.json()
-                # Try common response shapes
-                first_choice = (data.get("choices") or [{}])[0]
-                result = (
-                    data.get("text")
-                    or data.get("response")
-                    or data.get("content")
-                    or data.get("output")
-                    or first_choice.get("text")
-                    or first_choice.get("message", {}).get("content")
-                )
-                if not result:
-                    print(f"   ⚠️  Local endpoint 200 but no recognized key. Response keys: {list(data.keys())}")
-                    print(f"   ⚠️  Full response: {json.dumps(data)[:600]}")
-                return result
-            print(f"   ⚠️  Local endpoint returned HTTP {resp.status_code}")
-            try:
-                err_body = resp.json()
-                print(f"   ⚠️  Local endpoint error body: {json.dumps(err_body, indent=2)[:600]}")
-            except Exception:
-                print(f"   ⚠️  Local endpoint raw response: {resp.text[:600]}")
-            return None
-    except Exception as e:
-        print(f"   ⚠️  Local endpoint exception: {type(e).__name__}: {e}")
-        traceback.print_exc()
-        return None
-
-
-async def generate_text(prompt: str) -> Optional[str]:
-    """
-    Try every key × model combination, then fall back to local endpoint.
-    Order: Key1+Model1 → Key1+Model2 → Key2+Model1 → Key2+Model2 → ...
-    """
-    for key_idx, key in enumerate(GEMINI_API_KEYS, 1):
-        for model_name in GEMINI_MODELS:
-            print(f"   🔑 Trying Gemini key #{key_idx} ({key[-6:]}) + {model_name}")
-            result = await call_gemini(key, model_name, prompt)
-            if result:
-                print(f"   ✅ Success: key #{key_idx} + {model_name}")
-                return result
-
-    print(f"   🔄 All Gemini combinations failed, trying local endpoint: {LLM_ENDPOINT}")
-    result = await call_local_endpoint(prompt)
-    if result:
-        print("   ✅ Local endpoint responded successfully")
-        return result
-
-    return None
-
-
-async def generate_topic_from_llm() -> Optional[tuple[str, str]]:
-    """Ask the LLM to suggest a fresh pool article topic. Returns (category, topic) or None."""
+async def generate_topic_from_llm(category: str, avoid_titles: list[str]) -> Optional[str]:
+    """Ask the LLM for a fresh topic in `category` that is unlike `avoid_titles`."""
+    recent = "\n".join(f"- {t}" for t in avoid_titles[:60])
     prompt = (
         "You are a content strategist for a pool cue website (overcomerpoolcue.com). "
-        "Suggest ONE highly specific, SEO-friendly blog article topic about pool playing, "
-        "billiards technique, or pool cue equipment. "
-        "Respond with ONLY a JSON object: "
-        '{"category": "pool_tips|cue_technique|success_story", "topic": "The Article Title Here"}'
+        f"{CATEGORY_CONTEXT[category]}\n"
+        "Suggest ONE highly specific, SEO-friendly blog article title for this category. "
+        "It must cover a different subject from every title below.\n\n"
+        f"Existing titles:\n{recent or '- (none yet)'}\n\n"
+        'Respond with ONLY a JSON object: {"topic": "The Article Title Here"}'
     )
-    raw = await generate_text(prompt)
+    raw = await llm.generate(prompt, temperature=0.9, max_tokens=200, json_mode=True)
     if not raw:
         return None
-    try:
-        match = re.search(r'\{.*?"category".*?"topic".*?\}', raw, re.DOTALL)
-        if match:
-            data = json.loads(match.group())
-            cat = data.get("category", "pool_tips")
-            if cat not in CATEGORY_CONTEXT:
-                cat = "pool_tips"
-            return cat, data["topic"]
-    except Exception:
-        pass
-    return None
+    match = re.search(r'"topic"\s*:\s*"([^"]{10,200})"', raw)
+    return match.group(1).strip() if match else None
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -660,6 +723,71 @@ async def fetch_unsplash_image(title: str) -> Optional[str]:
 # DATABASE OPERATIONS
 # ─────────────────────────────────────────────────────────────────────────────
 
+async def load_post_history() -> list[tuple[str, Optional[str], datetime]]:
+    """Every post (published or held back) as (title, category, created_at), newest first."""
+    async with async_session_maker() as db:
+        result = await db.execute(
+            select(BlogPost.title, BlogPost.category, BlogPost.created_at)
+            .order_by(BlogPost.created_at.desc())
+        )
+        return [tuple(row) for row in result]
+
+
+async def latest_published_at() -> Optional[datetime]:
+    async with async_session_maker() as db:
+        result = await db.execute(
+            select(func.max(BlogPost.created_at)).where(BlogPost.is_published.is_(True))
+        )
+        return result.scalar_one_or_none()
+
+
+def _norm_title(title: str) -> str:
+    return re.sub(r"[^a-z0-9 ]", "", title.lower()).strip()
+
+
+def is_repeat(topic: str, used_titles: list[str]) -> bool:
+    t = _norm_title(topic)
+    return any(
+        t == u or difflib.SequenceMatcher(None, t, u).ratio() >= SIMILARITY_LIMIT
+        for u in used_titles
+    )
+
+
+def pick_category(history: list[tuple[str, Optional[str], datetime]]) -> list[str]:
+    """Categories ordered by how long since their last article (never-used first)."""
+    last_used: dict[str, datetime] = {}
+    for _title, category, created_at in history:
+        if category and category not in last_used:
+            last_used[category] = created_at
+    epoch = datetime.min.replace(tzinfo=timezone.utc)
+    categories = list(TOPICS_BY_CATEGORY)
+    random.shuffle(categories)  # random tie-break among never-used categories
+    return sorted(categories, key=lambda c: last_used.get(c, epoch))
+
+
+async def select_topic(history: list[tuple[str, Optional[str], datetime]]) -> tuple[str, str]:
+    """Choose (category, topic) that rotates categories and never repeats a title."""
+    used = [_norm_title(title) for title, _c, _d in history]
+    all_titles = [title for title, _c, _d in history]
+
+    for category in pick_category(history):
+        unused = [t for t in TOPICS_BY_CATEGORY[category] if not is_repeat(t, used)]
+        if unused and random.random() >= LLM_TOPIC_CHANCE:
+            return category, random.choice(unused)
+
+        # List used up (or a fresh-topic run): ask the LLM for something new
+        for _ in range(3):
+            topic = await generate_topic_from_llm(category, all_titles)
+            if topic and not is_repeat(topic, used):
+                print("   💡 LLM suggested a fresh topic")
+                return category, topic
+        if unused:
+            return category, random.choice(unused)
+        print(f"   ⚠️  No new topic available for {category}, trying the next category")
+
+    raise RuntimeError("no unused topic in any category")
+
+
 async def _get_post(db, post_id: int) -> Optional[BlogPost]:
     result = await db.execute(select(BlogPost).where(BlogPost.id == post_id))
     return result.scalar_one_or_none()
@@ -696,6 +824,7 @@ async def publish_article(
     body: str,
     meta_description: str,
     category: str,
+    is_published: bool = True,
 ) -> Optional[int]:
     """Insert the blog post as article_bot. Returns post ID or None."""
     try:
@@ -712,12 +841,13 @@ async def publish_article(
                 meta_description=meta_description,
                 category=category,
                 author_id=bot_id,
-                is_published=True,
+                is_published=is_published,
             )
             db.add(post)
             await db.commit()
             await db.refresh(post)
-            print(f"   ✅ Post published: [ID {post.id}] '{title[:60]}'")
+            state = "published" if is_published else "held back as unpublished draft"
+            print(f"   ✅ Post {state}: [ID {post.id}] '{title[:60]}'")
             return post.id
 
     except Exception as e:
@@ -824,53 +954,82 @@ async def reassign_author(post_id: int) -> bool:
 # MAIN PIPELINE
 # ─────────────────────────────────────────────────────────────────────────────
 
-async def run_pipeline():
-    """Execute one full article generation cycle."""
+async def write_and_moderate(category: str, topic: str, include_promo: bool):
+    """Generate the article, moderating each draft and retrying with the editor's notes.
+    Returns (article, verdict); article is None if the LLM never answered."""
+    article, verdict, feedback = None, None, None
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        print(f"   ✍️  Draft {attempt}/{MAX_ATTEMPTS}...")
+        raw_output = await llm.generate(build_article_prompt(category, topic, include_promo, feedback))
+        if not raw_output:
+            print("   ❌ LLM generation failed")
+            return article, verdict
+        article = parse_article_output(raw_output, topic)
+        # Store the chosen topic as the title so repeat detection compares like with like
+        article["title"] = topic
+        article["body"] = re.sub(r"^#\s+.+$", lambda _m: f"# {topic}", article["body"],
+                                 count=1, flags=re.MULTILINE)
+        print("   🛡️  Moderating draft...")
+        verdict = await moderator.moderate_article(
+            article["title"], article["body"], article["meta_description"]
+        )
+        print(f"   🛡️  {verdict.summary()}")
+        if verdict.approved:
+            break
+        feedback = verdict.reasons
+    return article, verdict
+
+
+async def run_pipeline(dry_run: bool = False) -> bool:
+    """Execute one full article generation cycle. Returns True if an article was published."""
     print()
     print("=" * 65)
-    print("  🎱 OVERCOMER POOL CUE — ARTICLE GENERATOR")
+    print("  🎱 OVERCOMER POOL CUE — ARTICLE GENERATOR" + ("  [DRY RUN]" if dry_run else ""))
     print(f"  {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     print("=" * 65)
 
-    # ── Step 0: Ensure article_bot exists ──────────────────────────────────
-    print("\n[0/5] Ensuring article_bot account exists...")
-    bot_id = await get_or_create_article_bot()
-
     # ── Step 1: Select topic ───────────────────────────────────────────────
     print("\n[1/5] Selecting topic...")
-    # 10% chance: ask LLM for a fresh topic idea
-    llm_topic = None
-    if random.random() < 0.10:
-        print("   💡 Asking LLM to suggest a topic...")
-        llm_topic = await generate_topic_from_llm()
-        if llm_topic:
-            category, topic = llm_topic
-            print(f"   🎯 LLM suggested: [{category}] {topic}")
-    if not llm_topic:
-        category, topic = random.choice(ALL_TOPICS)
-        print(f"   🎯 Selected: [{category}] {topic}")
+    history = await load_post_history()
+    category, topic = await select_topic(history)
+    print(f"   🎯 Selected: [{category}] {topic}")
 
     # 20% chance: include product promotion
     include_promo = random.random() < 0.20
     if include_promo:
         print("   💰 This article will include a product promotion")
 
-    # ── Step 2: Generate article ───────────────────────────────────────────
-    print("\n[2/5] Generating article content via LLM...")
-    prompt = build_article_prompt(category, topic, include_promo)
-    raw_output = await generate_text(prompt)
-
-    if not raw_output:
-        print("   ❌ LLM generation failed. Aborting pipeline.")
+    # ── Step 2: Generate + moderate ────────────────────────────────────────
+    print("\n[2/5] Generating and moderating article via LLM...")
+    article, verdict = await write_and_moderate(category, topic, include_promo)
+    if not article:
+        print("   ❌ No article generated. Aborting pipeline.")
         return False
-
-    article = parse_article_output(raw_output, topic)
     print(f"   📄 Title:  {article['title']}")
     print(f"   🔗 Slug:   {article['slug']}")
     print(f"   📝 Meta:   {article['meta_description'][:80]}...")
+    approved = bool(verdict and verdict.approved)
 
-    # ── Step 3: Publish to database ────────────────────────────────────────
-    print("\n[3/5] Publishing article to database...")
+    if dry_run:
+        print("\n   🧪 Dry run: nothing written to the database. Article preview:\n")
+        print("\n".join(article["body"].splitlines()[:40]))
+        print(f"\n   ... ({len(article['body'].split())} words total)")
+        return approved
+
+    # ── Step 3: Save to database ───────────────────────────────────────────
+    bot_id = await get_or_create_article_bot()
+    if not approved:
+        # Keep the rejected draft unpublished so the topic isn't retried in a
+        # loop and the draft can be reviewed by hand.
+        print("\n[3/5] Moderator rejected every draft; saving the last one as unpublished...")
+        await publish_article(
+            bot_id=bot_id, title=article["title"], slug=article["slug"],
+            body=article["body"], meta_description=article["meta_description"],
+            category=category, is_published=False,
+        )
+        return False
+
+    print("\n[3/5] Publishing approved article to database...")
     post_id = await publish_article(
         bot_id=bot_id,
         title=article["title"],
@@ -915,30 +1074,60 @@ async def run_pipeline():
 # ENTRY POINT
 # ─────────────────────────────────────────────────────────────────────────────
 
+# After a failed run (LLM down, every draft rejected), try again this soon
+RETRY_SECONDS = 3600
+
+
+async def run_forever(interval_hours: float):
+    """Publish an article whenever the newest published one is older than the interval.
+
+    Based on the database rather than a fixed timer, so restarts neither skip a
+    day nor publish extra articles, and a failed run is retried an hour later.
+    """
+    interval = timedelta(hours=interval_hours)
+    print(f"🔄 Continuous mode: at least one article every {interval_hours:g} hour(s)")
+    while True:
+        try:
+            last = await latest_published_at()
+            now = datetime.now(timezone.utc)
+            due = (last + interval) if last else now
+            if now >= due:
+                if await run_pipeline():
+                    continue  # recompute the next due time from the new article
+                wait = RETRY_SECONDS
+            else:
+                wait = (due - now).total_seconds()
+        except Exception as e:
+            log_exception("Generator run failed", e)
+            wait = RETRY_SECONDS
+        print(f"\n⏰ Next check in {wait / 3600:.1f} hour(s)")
+        await asyncio.sleep(max(wait, 60))
+
+
 async def main_async(args):
     # Initialize DB tables
     await init_db()
 
-    if args.test:
-        print("🧪 Test mode: Running pipeline once")
+    if args.dry_run:
+        print("🧪 Dry run: generate and moderate one article, write nothing")
+        await run_pipeline(dry_run=True)
+    elif args.test:
+        print("🧪 Test mode: publishing one article now")
         await run_pipeline()
     else:
-        interval_seconds = args.interval * 3600
-        print(f"🔄 Continuous mode: Generating one article every {args.interval} hour(s)")
-        while True:
-            await run_pipeline()
-            print(f"\n⏰ Next article in {args.interval} hour(s)...")
-            await asyncio.sleep(interval_seconds)
+        await run_forever(args.interval)
 
 
 def main():
     parser = argparse.ArgumentParser(description="Overcomer Pool Cue — SEO Article Generator")
-    parser.add_argument("--test", action="store_true", help="Generate one article and exit")
+    parser.add_argument("--test", action="store_true", help="Publish one article now and exit")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="Generate and moderate one article, print it, write nothing")
     parser.add_argument(
         "--interval",
-        type=int,
-        default=int(os.getenv("ARTICLE_INTERVAL_HOURS", "24")),
-        help="Hours between article generation runs (default: 24)",
+        type=float,
+        default=float(os.getenv("ARTICLE_INTERVAL_HOURS", "24")),
+        help="Most hours allowed between published articles (default: 24)",
     )
     args = parser.parse_args()
 
