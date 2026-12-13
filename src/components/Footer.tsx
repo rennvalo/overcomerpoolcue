@@ -71,7 +71,7 @@ export default function Footer() {
 
         <div className="border-t border-overcomer-dark/30 pt-6 text-center">
           <p className="font-montserrat text-xs text-muted-foreground tracking-wider">
-            &copy; 2025 Overcomer Pool Cues. All rights reserved.
+            &copy; {new Date().getFullYear()} Overcomer Pool Cues. All rights reserved.
           </p>
         </div>
       </div>
